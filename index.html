@@ -68,16 +68,36 @@
     .bar { flex-wrap:wrap; gap:8px; padding:10px; }
     .bar button { flex:1; padding:12px; }
     .bar .hint { display:none; }
-    .sheet { width:auto; min-height:0; margin:0; padding:16px 14px 40px; box-shadow:none; }
-    header h1 { font-size:19px; } header img { height:34px; }
-    table.details td.k { width:auto; font-size:13px; }
-    table.details, table.details tbody, table.details tr { display:block; }
-    table.details tr { display:grid; grid-template-columns:auto 1fr; }
-    .grid { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
-    .drop { padding:14px; }
-    [contenteditable] { min-height:22px; }
-    .add { aspect-ratio:auto; min-height:52px; grid-column:1 / -1; }
+    .sheet.live { width:auto; min-height:0; margin:0; padding:16px 14px 40px; box-shadow:none; }
+    .live header h1 { font-size:19px; } .live header img { height:34px; }
+    .live table.details td.k { width:auto; font-size:13px; }
+    .live table.details, .live table.details tbody, .live table.details tr { display:block; }
+    .live table.details tr { display:grid; grid-template-columns:auto 1fr; }
+    .live .grid { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
+    .live .drop { padding:14px; }
+    .live [contenteditable] { min-height:22px; }
+    .live .add { aspect-ratio:auto; min-height:52px; grid-column:1 / -1; }
   }
+
+  /* the copy that becomes the PDF: fixed A4 content width, edit-only parts hidden */
+  .sheet.pdf { position:absolute; top:0; left:-99999px; width:688px; min-height:0; margin:0; padding:0; box-shadow:none; }
+  .pdf .drop, .pdf .x, .pdf .add, .pdf .ph:not(.full), .pdf .empty-hide { display:none !important; }
+  .pdf [contenteditable]:empty::before { content:""; }
+
+  /* send window */
+  .modal { position:fixed; inset:0; background:rgba(15,23,42,.45); display:none; align-items:center; justify-content:center; z-index:50; padding:16px; }
+  .modal.open { display:flex; }
+  .card { background:#fff; border-radius:14px; padding:20px; width:100%; max-width:420px; box-shadow:0 10px 40px rgba(0,0,0,.2); }
+  .card h3 { margin:0 0 6px; color:var(--navy); font-size:18px; }
+  .card p { margin:0 0 14px; color:var(--gray); font-size:14px; line-height:1.6; }
+  .card label { display:block; font-size:13px; color:var(--navy); font-weight:bold; margin-bottom:4px; }
+  .card input { width:100%; font:inherit; font-size:15px; padding:10px; border:1px solid var(--line); border-radius:8px; margin-bottom:6px; direction:ltr; text-align:left; }
+  .card .small { font-size:12px; color:var(--gray); margin-bottom:14px; }
+  .card .row { display:flex; flex-direction:column; gap:8px; }
+  .card .row button { padding:13px; font-size:16px; }
+  .busy { position:fixed; inset:0; background:rgba(255,255,255,.85); display:none; align-items:center; justify-content:center; z-index:60; font-size:17px; color:var(--navy); font-weight:bold; }
+  .busy.open { display:flex; }
+
   @page { size:A4; margin:12mm 14mm; }
   @media print {
     body { background:#fff; }
@@ -93,12 +113,12 @@
 <body>
 
 <div class="bar">
-  <button class="primary" id="print">שמירה כ-PDF / הדפסה</button>
+  <button class="primary" id="send">שליחת הדוח</button>
   <button id="reset">שבוע חדש</button>
   <span class="hint">הטקסט נשמר משבוע לשבוע. כל שבוע מחליפים רק תמונות (ואת הטקסט, אם השתנה).</span>
 </div>
 
-<div class="sheet">
+<div class="sheet live">
   <header>
     <div>
       <h1>ביקורת נתיבי מילוט בחירום</h1>
@@ -141,6 +161,23 @@
 </div>
 
 <input type="file" id="picker" accept="image/*" multiple hidden>
+
+<div class="busy" id="busy">מכין PDF…</div>
+<div class="modal" id="modal">
+  <div class="card">
+    <h3>הדוח מוכן</h3>
+    <p id="fname"></p>
+    <label for="to">נמענים קבועים</label>
+    <input id="to" type="email" multiple inputmode="email" placeholder="name@company.co.il, other@company.co.il">
+    <div class="small">נשמרים לשבוע הבא. בלחיצה על "שליחה" הכתובות מועתקות. ב-Outlook לוחצים לחיצה ארוכה על שדה "אל" ובוחרים "הדבק".</div>
+    <div class="row">
+      <button class="primary" id="share">שליחה (Outlook / וואטסאפ)</button>
+      <button id="download">הורדת ה-PDF למכשיר</button>
+      <button id="close">סגירה</button>
+    </div>
+  </div>
+</div>
+<script src="vendor.js"></script>
 
 <script>
 const $ = (s, r = document) => r.querySelector(s);
@@ -270,12 +307,103 @@ window.addEventListener("drop", e => e.preventDefault());
 render("buttons"); render("routes");
 
 // --- actions
-$("#print").onclick = () => {
-  const t = document.title;
-  document.title = `ביקורת נתיבי מילוט ${$("#date").innerText.trim().replace(/\//g, "-")}`;
-  window.print();
-  document.title = t;
+// --- PDF: copy the sheet at A4 width, cut pages between blocks, never through a photo row
+const PAGE_W_MM = 210, MARGIN_MM = 14, CONTENT_W_PX = 688;
+const PAGE_H_PX = CONTENT_W_PX * (297 - 2 * MARGIN_MM) / (PAGE_W_MM - 2 * MARGIN_MM);
+function blocks(root) {
+  const top = el => el.getBoundingClientRect().top - root.getBoundingClientRect().top;
+  const out = [];
+  const add = (el, o = {}) => { if (el.offsetParent === null) return; out.push({ top: top(el), bottom: top(el) + el.offsetHeight, ...o }); };
+  for (const el of root.children) {
+    if (el.tagName === "SECTION") {
+      if (el.offsetParent === null) continue;
+      let first = true;
+      for (const c of el.children) {
+        if (c.classList.contains("grid")) {
+          const rows = new Map();
+          for (const ph of c.children) {
+            if (ph.offsetParent === null) continue;
+            const t = Math.round(top(ph)); const r = rows.get(t) || { top: t, bottom: t };
+            r.bottom = Math.max(r.bottom, t + ph.offsetHeight); rows.set(t, r);
+          }
+          [...rows.values()].forEach(r => out.push(r));
+        } else if (c.offsetParent !== null) {
+          add(c, { keepNext: true, breakBefore: first && el.id === "s-routes" }); first = false;
+        }
+      }
+    } else add(el, { keepNext: el.tagName === "H2" });
+  }
+  return out;
+}
+function cuts(list) {
+  const pages = []; let start = 0, i = 0;
+  while (i < list.length) {
+    let j = i;
+    while (j < list.length && list[j].bottom - start <= PAGE_H_PX && !(j > i && list[j].breakBefore)) j++;
+    if (j === i) j = i + 1;                       // a single block taller than a page
+    else if (j < list.length) {                   // don't end a page on a heading
+      let k = j; while (k - 1 > i && list[k - 1].keepNext) k--;
+      j = k;
+    }
+    const end = j < list.length ? list[j].top - 2 : list[list.length - 1].bottom + 4;
+    pages.push([start, end]); start = j < list.length ? list[j].top - 2 : end; i = j;
+  }
+  return pages;
+}
+let pdfFile = null;
+async function makePdf() {
+  const live = $(".sheet.live");
+  const copy = live.cloneNode(true);
+  copy.className = "sheet pdf";
+  document.body.appendChild(copy);
+  await Promise.all([...copy.querySelectorAll("img")].map(im => im.decode().catch(() => {})));
+  try {
+    const list = blocks(copy);
+    const scale = 2;
+    const canvas = await domToCanvas(copy, { scale, backgroundColor: "#ffffff" });
+    const pdf = new jsPDF({ unit: "mm", format: "a4" });
+    const mmPerPx = (PAGE_W_MM - 2 * MARGIN_MM) / CONTENT_W_PX;
+    cuts(list).forEach(([y0, y1], n) => {
+      const h = Math.min(y1, canvas.height / scale) - Math.max(0, y0);
+      const c = document.createElement("canvas");
+      c.width = canvas.width; c.height = Math.round(h * scale);
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(canvas, 0, -Math.round(Math.max(0, y0) * scale));
+      if (n) pdf.addPage();
+      pdf.addImage(c.toDataURL("image/jpeg", 0.88), "JPEG", MARGIN_MM, MARGIN_MM, PAGE_W_MM - 2 * MARGIN_MM, h * mmPerPx);
+      pdf.setFontSize(8); pdf.setTextColor(150);
+      pdf.text(`${n + 1}`, PAGE_W_MM / 2, 297 - 7, { align: "center" });
+    });
+    const name = `ביקורת נתיבי מילוט ${$("#date").innerText.trim().replace(/\//g, "-")}.pdf`;
+    return new File([pdf.output("blob")], name, { type: "application/pdf" });
+  } finally { copy.remove(); }
+}
+$("#to").value = localStorage.getItem("sds-to") || "";
+$("#to").addEventListener("input", () => localStorage.setItem("sds-to", $("#to").value.trim()));
+$("#send").onclick = async () => {
+  $("#busy").classList.add("open");
+  try { pdfFile = await makePdf(); }
+  catch (e) { alert("לא הצלחתי ליצור PDF: " + e.message); return; }
+  finally { $("#busy").classList.remove("open"); }
+  $("#fname").textContent = "קובץ PDF: " + pdfFile.name.replace(/\.pdf$/, "");
+  $("#share").style.display = navigator.canShare && navigator.canShare({ files: [pdfFile] }) ? "" : "none";
+  $("#modal").classList.add("open");
 };
+$("#share").onclick = async () => {
+  const to = $("#to").value.trim();
+  if (to && navigator.clipboard) navigator.clipboard.writeText(to).catch(() => {});
+  const d = $("#date").innerText.trim();
+  try {
+    await navigator.share({ files: [pdfFile], title: `ביקורת נתיבי מילוט בחירום ${d}`,
+      text: `שלום,\nמצורף דוח ביקורת נתיבי מילוט בחירום מתאריך ${d}.` });
+  } catch (e) { if (e.name !== "AbortError") alert("השיתוף לא הצליח. אפשר להוריד את ה-PDF ולצרף ידנית."); }
+};
+$("#download").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(pdfFile); a.download = pdfFile.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+};
+$("#close").onclick = () => $("#modal").classList.remove("open");
 $("#reset").onclick = () => {
   if (!confirm("להתחיל שבוע חדש? התמונות יוסרו, התאריך והשעה יתעדכנו. הטקסט והמשבצות יישארו.")) return;
   photos.buttons = []; photos.routes = [];

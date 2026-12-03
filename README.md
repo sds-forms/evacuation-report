@@ -6,3 +6,4 @@ Open the page, fill in the details, add the week's photos to the fixed slots, an
 - Live: https://sds-forms.github.io/evacuation-report/
 - Everything runs in the browser. Photos and text stay on the device; nothing is uploaded.
 - Text fields and slot captions are remembered on the device between weeks; photos are not.
+- "שליחת הדוח" builds the PDF in the page (modern-screenshot + jsPDF, bundled in `vendor.js`) and opens the phone's share sheet, so Outlook opens with the PDF attached.
